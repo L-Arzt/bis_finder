@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ru">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Business Finder — City & Business + Filters</title>
+    <script src="https://api-maps.yandex.ru/2.1/?apikey=baf3e55f-6d17-412c-95db-ab5cac920650&lang=ru_RU"
+        type="text/javascript"></script>
+    <style>
+        body {
+            font-family: Arial, Helvetica, sans-serif;
+            margin: 0;
+            background: #f3f4f6
+        }
+
+        .wrap {
+            max-width: 1200px;
+            margin: 18px auto;
+            padding: 16px;
+            background: #fff;
+            border-radius: 10px;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, .06)
+        }
+
+        .row {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
+            margin-bottom: 8px
+        }
+
+        input,
+        select,
+        button {
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 14px
+        }
+
+        input[type="text"] {
+            min-width: 160px;
+            flex: 1
+        }
+
+        button {
+            background: #0066cc;
+            color: #fff;
+            border: none;
+            cursor: pointer
+        }
+
+        button[disabled] {
+            opacity: .6
+        }
+
+        #map {
+            height: 420px;
+            border-radius: 8px;
+            border: 1px solid #e5e7eb;
+            margin-top: 10px
+        }
+
+        #businessList {
+            max-height: 300px;
+            overflow: auto;
+            border: 1px solid #eee;
+            border-radius: 6px;
+            padding: 8px;
+            background: #fafafa;
+            margin-top: 12px
+        }
+
+        .biz {
+            padding: 8px;
+            border-bottom: 1px solid #eee
+        }
+
+        .meta {
+            font-size: 13px;
+            color: #666
+        }
+
+        label.small {
+            font-size: 13px;
+            color: #444
+        }
+    </style>
+</head>
+
+<body>
+    <div class="wrap">
+        <h2>Business Finder</h2>
+
+        <!-- City + Business inputs. (быстрый поиск удалён) -->
+        <div class="row">
+            <input id="cityInput" placeholder="Город (например: Ростов-на-Дону)" />
+            <input id="businessInput" placeholder="Что ищем? (кофейня, кафе Пушкин)" />
+        </div>
+
+        <!-- Radius below inputs -->
+        <div class="row">
+            <label class="small">Радиус:</label>
+            <select id="radiusSelect" style="min-width:120px">
+                <option value="2">2 км</option>
+                <option value="5" selected>5 км</option>
+                <option value="10">10 км</option>
+                <option value="25">25 км</option>
+            </select>
+
+            <!-- Site filter combined into one checkbox (checked = только без сайта) -->
+            <label style="display:flex;align-items:center;gap:6px">
+                <input type="checkbox" id="onlyNoWebsite" />
+                <span class="small">Только без сайта</span>
+            </label>
+
+            <!-- Phone presence checkbox -->
+            <label style="display:flex;align-items:center;gap:6px">
+                <input type="checkbox" id="onlyWithPhone" />
+                <span class="small">Только с телефоном</span>
+            </label>
+
+            <!-- Limit input -->
+            <label style="margin-left:auto;display:flex;align-items:center;gap:6px">
+                <span class="small">Лимит:</span>
+                <input id="limitInput" type="number" value="200" min="1" max="1000" style="width:120px" />
+            </label>
+        </div>
+
+        <!-- Main action buttons (search + export) below radius and checkboxes -->
+        <div class="row">
+            <button id="searchBtn">Искать</button>
+            <button id="exportBtn" disabled>Скачать JSON</button>
+            <div id="status" style="margin-left:12px;color:#666"></div>
+        </div>
+
+        <div id="map"></div>
+
+        <div style="display:flex;align-items:center;gap:12px;margin-top:12px">
+            <strong>Результатов: <span id="count">0</span></strong>
+        </div>
+
+        <div id="businessList">Здесь появятся результаты.</div>
+    </div>
+
+    <script>
+        ymaps.ready(init);
+        function init() {
+            const map = new ymaps.Map('map', { center: [55.755864, 37.617698], zoom: 11, controls: ['zoomControl', 'typeSelector', 'fullscreenControl'] });
+            const clusterer = new ymaps.Clusterer({ clusterDisableClickZoom: false });
+
+            const cityInput = document.getElementById('cityInput');
+            const businessInput = document.getElementById('businessInput');
+            const radiusSelect = document.getElementById('radiusSelect');
+            const onlyNoWebsite = document.getElementById('onlyNoWebsite');
+            const onlyWithPhone = document.getElementById('onlyWithPhone');
+            const limitInput = document.getElementById('limitInput');
+            const searchBtn = document.getElementById('searchBtn');
+            const exportBtn = document.getElementById('exportBtn');
+            const listEl = document.getElementById('businessList');
+            const countEl = document.getElementById('count');
+            const statusEl = document.getElementById('status');
+
+            let cityCenter = map.getCenter();
+            let currentResults = [];
+            let currentPlacemarks = [];
+
+            function computeBbox(center, km) { const r = (km || 5) * 1000; const degLat = r / 111320; const degLon = r / (111320 * Math.cos(center[0] * Math.PI / 180)); return [[center[0] - degLat, center[1] - degLon], [center[0] + degLat, center[1] + degLon]]; }
+            function setStatus(t) { statusEl.textContent = t || ''; }
+
+            // Main search uses bounded bbox around cityCenter (city set by user typing city)
+            searchBtn.addEventListener('click', () => {
+                const city = cityInput.value.trim();
+                const businessQ = businessInput.value.trim();
+                if (!city) { if (!businessQ) return alert('Введите город и/или что искать'); }
+
+                setStatus('Поиск...');
+                searchBtn.disabled = true; searchBtn.textContent = 'Ищем...';
+                listEl.innerHTML = ''; countEl.textContent = '0'; currentResults = []; currentPlacemarks = []; map.geoObjects.removeAll();
+
+                // If user provided city, try to center map on it via SearchControl (but do not require separately)
+                const scCity = new ymaps.control.SearchControl({ options: { provider: 'yandex#search', noPlacemark: true, results: 3 } });
+                const doMainSearch = () => {
+                    // compute bbox from current center
+                    const radiusKm = Number(radiusSelect.value) || 5;
+                    const bbox = computeBbox(cityCenter, radiusKm);
+                    // full query include city for better relevance
+                    const fullQuery = businessQ ? (businessQ + (city ? ' ' + city : '')) : city;
+
+                    const sc = new ymaps.control.SearchControl({ options: { provider: 'yandex#search', noPlacemark: true, results: 1000 } });
+                    sc.options.set('boundedBy', bbox);
+                    sc.options.set('strictBounds', false);
+
+                    sc.events.add('load', () => {
+                        try {
+                            const results = sc.getResultsArray();
+                            const normalized = normalizeResults(results);
+                            // apply filters
+                            let filtered = normalized;
+                            if (onlyNoWebsite.checked) filtered = filtered.filter(it => !it.url || String(it.url).trim() === '');
+                            if (onlyWithPhone.checked) filtered = filtered.filter(it => it.phones && it.phones.length > 0);
+                            const limit = Math.max(1, Math.min(1000, Number(limitInput.value) || 200));
+                            filtered = filtered.slice(0, limit);
+
+                            currentResults = filtered;
+                            renderResults(filtered);
+                            setStatus(`Найдено (после фильтра и лимита): ${filtered.length}`);
+                            exportBtn.disabled = filtered.length === 0;
+                        } catch (e) { console.error(e); alert('Ошибка обработки результатов'); }
+                        finally { searchBtn.disabled = false; searchBtn.textContent = 'Искать'; }
+                    });
+
+                    sc.search(fullQuery);
+                };
+
+                if (city) {
+                    // find city center first
+                    scCity.events.add('load', () => {
+                        const rr = scCity.getResultsArray();
+                        if (rr && rr.length > 0) { const first = rr[0]; const coords = first.geometry.getCoordinates(); if (coords) { cityCenter = coords; map.setCenter(coords, 11); } }
+                        doMainSearch();
+                    });
+                    scCity.search(city);
+                } else {
+                    // no city provided — use current map center
+                    doMainSearch();
+                }
+            });
+
+            function normalizeResults(results) {
+                const arr = results || [];
+                const seen = new Set();
+                const out = [];
+                arr.forEach((res, idx) => {
+                    try {
+                        const props = res.properties && res.properties.getAll ? res.properties.getAll() : (res.properties || {});
+                        const company = (props.CompanyMetaData) || (props.companyMetaData) || (props.responseMetaData) || null;
+                        let companyFromGetter = null; try { if (res.properties && res.properties.get) companyFromGetter = res.properties.get('CompanyMetaData') || res.properties.get('companyMetaData') || res.properties.get('responseMetaData'); } catch (e) { }
+                        const comp = company || companyFromGetter || props;
+                        const coords = res.geometry && res.geometry.getCoordinates ? res.geometry.getCoordinates() : null;
+                        const url = (comp && (comp.url || comp.URL)) || props.url || (props.responseMetaData && props.responseMetaData.url) || null;
+                        const phones = (comp && comp.Phones) ? comp.Phones.map(p => p.formatted || p) : (props.phoneNumbers || props.phone || []);
+                        const categories = (comp && comp.Categories) ? comp.Categories.map(c => c.name || c) : (props.categories || []);
+                        const hours = (comp && comp.Hours && comp.Hours.text) ? comp.Hours.text : (props.workingTime || null);
+                        const id = (comp && comp.id) || props.id || (props.responseMetaData && props.responseMetaData.id) || null;
+                        const name = (comp && (comp.name || props.name)) || props.name || null;
+                        const address = (comp && (comp.address || props.address)) || props.address || props.description || null;
+                        const key = `${id || ''}|${name || ''}|${coords ? coords.join(',') : ''}`;
+                        if (seen.has(key)) return; seen.add(key);
+                        out.push({ index: idx, id, name, address, coordinates: coords, url: url || null, phones: Array.isArray(phones) ? phones : phones ? [phones] : [], categories: Array.isArray(categories) ? categories : [], hours: hours || null, rating: props.rating || null, yandex_org_url: id ? `https://yandex.ru/maps/org/${id}/` : null, raw_props: props, raw_company: comp });
+                    } catch (e) { console.warn('normalize error', e); }
+                });
+                return out;
+            }
+
+            function renderResults(items) {
+                listEl.innerHTML = '';
+                clusterer.removeAll(); currentPlacemarks = [];
+                if (!items.length) { listEl.innerHTML = '<div style="color:#666">Нет результатов</div>'; countEl.textContent = '0'; return; }
+                items.forEach((it, i) => {
+                    const div = document.createElement('div'); div.className = 'biz';
+                    const phones = it.phones && it.phones.length ? `<div>Тел: ${it.phones.join(', ')}</div>` : '';
+                    const cats = it.categories && it.categories.length ? `<div>Кат: ${it.categories.join(', ')}</div>` : '';
+                    const hours = it.hours ? `<div>Часы: ${it.hours}</div>` : '';
+                    const site = it.url ? `<div>Сайт: <a href="${it.url}" target="_blank">${it.url}</a></div>` : `<div>Сайт: —</div>`;
+                    div.innerHTML = `<div style="display:flex;justify-content:space-between"><div><strong>${escapeHtml(it.name || 'Без названия')}</strong><div class="meta">${escapeHtml(it.address || 'Адрес не указан')}</div>${phones}${cats}${hours}${site}</div><div style="text-align:right"><button data-i="${i}">Показать</button><div style="margin-top:6px"><a href="${it.yandex_org_url || '#'}" target="_blank">Открыть карточку</a></div></div></div>`;
+                    listEl.appendChild(div);
+                    if (it.coordinates) { const pm = new ymaps.Placemark(it.coordinates, { hintContent: it.name }, { preset: it.url ? 'islands#greenDotIcon' : 'islands#blueDotIcon' }); pm.properties.set('balloonContent', `<strong>${escapeHtml(it.name)}</strong><br/>${escapeHtml(it.address || '')}<br/>${it.phones.length ? 'Тел: ' + escapeHtml(it.phones.join(', ')) + '<br/>' : ''}${it.url ? 'Сайт: <a href="' + escapeHtml(it.url) + '" target="_blank">' + escapeHtml(it.url) + '</a>' : 'Сайт: —'}`); currentPlacemarks.push(pm); }
+                });
+                if (currentPlacemarks.length) clusterer.add(currentPlacemarks);
+                if (clusterer.getGeoObjects) map.geoObjects.add(clusterer);
+                listEl.querySelectorAll('button[data-i]').forEach(btn => btn.addEventListener('click', e => { const i = +e.currentTarget.dataset.i; const it = items[i]; if (it && it.coordinates) map.setCenter(it.coordinates, 16); const pm = currentPlacemarks[i]; if (pm) pm.balloon.open(); }));
+                countEl.textContent = items.length;
+            }
+
+            exportBtn.addEventListener('click', () => {
+                if (!currentResults.length) return alert('Нет данных для экспорта');
+                const payload = { createdAt: new Date().toISOString(), city: cityInput.value.trim(), query: businessInput.value.trim(), radius_km: Number(radiusSelect.value), onlyNoWebsite: onlyNoWebsite.checked, onlyWithPhone: onlyWithPhone.checked, limit: Number(limitInput.value), total: currentResults.length, items: currentResults };
+                const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `businesses_${(cityInput.value || 'results').replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.json`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+            });
+
+            function escapeHtml(s) { if (!s) return ''; return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": "&#39;" })[c]); }
+
+            setStatus('Заполните город и/или запрос и нажмите "Искать".');
+        }
+    </script>
+</body>
+
+</html>

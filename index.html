@@ -130,11 +130,15 @@
         </div>
 
         <!-- Main action buttons (search + export) below radius and checkboxes -->
+
+        <!-- Main action buttons (search + export) below radius and checkboxes -->
         <div class="row">
             <button id="searchBtn">Искать</button>
             <button id="exportBtn" disabled>Скачать JSON</button>
+            <button id="sendToTgBtn" disabled>Отправить в Telegram</button>
             <div id="status" style="margin-left:12px;color:#666"></div>
         </div>
+
 
         <div id="map"></div>
 
@@ -159,6 +163,7 @@
             const limitInput = document.getElementById('limitInput');
             const searchBtn = document.getElementById('searchBtn');
             const exportBtn = document.getElementById('exportBtn');
+            const sendBtn = document.getElementById('sendToTgBtn');
             const listEl = document.getElementById('businessList');
             const countEl = document.getElementById('count');
             const statusEl = document.getElementById('status');
@@ -169,6 +174,10 @@
 
             function computeBbox(center, km) { const r = (km || 5) * 1000; const degLat = r / 111320; const degLon = r / (111320 * Math.cos(center[0] * Math.PI / 180)); return [[center[0] - degLat, center[1] - degLon], [center[0] + degLat, center[1] + degLon]]; }
             function setStatus(t) { statusEl.textContent = t || ''; }
+
+            function enableSendIfNeeded() {
+                sendBtn.disabled = currentResults.length === 0;
+            }
 
             // Main search uses bounded bbox around cityCenter (city set by user typing city)
             searchBtn.addEventListener('click', () => {
@@ -258,7 +267,7 @@
             function renderResults(items) {
                 listEl.innerHTML = '';
                 clusterer.removeAll(); currentPlacemarks = [];
-                if (!items.length) { listEl.innerHTML = '<div style="color:#666">Нет результатов</div>'; countEl.textContent = '0'; return; }
+                if (!items.length) { listEl.innerHTML = '<div style="color:#666">Нет результатов</div>'; countEl.textContent = '0'; enableSendIfNeeded(); return; }
                 items.forEach((it, i) => {
                     const div = document.createElement('div'); div.className = 'biz';
                     const phones = it.phones && it.phones.length ? `<div>Тел: ${it.phones.join(', ')}</div>` : '';
@@ -273,6 +282,7 @@
                 if (clusterer.getGeoObjects) map.geoObjects.add(clusterer);
                 listEl.querySelectorAll('button[data-i]').forEach(btn => btn.addEventListener('click', e => { const i = +e.currentTarget.dataset.i; const it = items[i]; if (it && it.coordinates) map.setCenter(it.coordinates, 16); const pm = currentPlacemarks[i]; if (pm) pm.balloon.open(); }));
                 countEl.textContent = items.length;
+                enableSendIfNeeded();
             }
 
             exportBtn.addEventListener('click', () => {
@@ -285,6 +295,57 @@
             function escapeHtml(s) { if (!s) return ''; return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": "&#39;" })[c]); }
 
             setStatus('Заполните город и/или запрос и нажмите "Искать".');
+
+            // ------------------- Telegram отправка (frontend) -------------------
+            const API_ENDPOINT = 'http://127.0.0.1:5001/api/send_businesses';
+            const API_KEY = 'dev-secret';
+
+            // Обработчик отправки
+            sendBtn.addEventListener('click', async () => {
+                if (!currentResults.length) return alert('Нет данных для отправки в Telegram');
+
+                if (!confirm(`Отправить ${currentResults.length} сообщений утверждённым пользователям бота?`)) return;
+
+                setStatus('Отправляем в Telegram (запрос отправлен серверу)...');
+                sendBtn.disabled = true;
+
+                try {
+                    const payload = {
+                        createdAt: new Date().toISOString(),
+                        city: cityInput.value.trim(),
+                        query: businessInput.value.trim(),
+                        radius_km: Number(radiusSelect.value),
+                        onlyNoWebsite: onlyNoWebsite.checked,
+                        onlyWithPhone: onlyWithPhone.checked,
+                        limit: Number(limitInput.value),
+                        total: currentResults.length,
+                        items: currentResults
+                    };
+
+                    const response = await fetch(API_ENDPOINT, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-API-Key': API_KEY
+                        },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) {
+                        const errText = await response.text();
+                        throw new Error(`Сервер вернул ${response.status}: ${errText}`);
+                    }
+                    const j = await response.json();
+                    setStatus(`Сервер: ${j.message || 'OK'}. Разослано: ${j.sent || 0}`);
+                    alert(`Отправлено: ${j.sent || 0}`);
+                } catch (err) {
+                    console.error(err);
+                    alert('Ошибка при отправке: ' + err.message);
+                    setStatus('Ошибка отправки: ' + err.message);
+                } finally {
+                    sendBtn.disabled = false;
+                }
+            });
         }
     </script>
 </body>
